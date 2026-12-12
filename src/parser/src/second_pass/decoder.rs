@@ -358,7 +358,11 @@ impl QuantalizedFloat {
         } else if val > self.high {
             return self.high;
         }
-        let i = ((val - self.low) * self.high_low_mul) as u32;
+        // Round to nearest as the engine's encoder does: truncating can keep a
+        // round-up/round-down/encode-zero flag the encoder dropped (bits=10,
+        // low=0, high=102.3 with round-up, CBeam's m_fWidth: 1022.99994 must be
+        // 1023), so a phantom flag bit is read and the entity stream desyncs.
+        let i = ((val - self.low) * self.high_low_mul + 0.5) as u32;
         self.low + (self.high - self.low) * ((i as f32) * self.dec_mul)
     }
     /// Width in bits when no flag bits precede the value.
@@ -495,6 +499,16 @@ impl QuantalizedFloat {
 #[cfg(test)]
 mod tests {
     use crate::second_pass::decoder::*;
+
+    #[test]
+    fn quantize_rounds_like_the_encoder() {
+        // CBeam m_fWidth / m_fEndWidth: quantize(high) is 1022.99994 steps; truncated it kept the round-up flag
+        let qf = QuantalizedFloat::new(10, Some(2), Some(0.0), Some(102.3));
+        assert_eq!(qf.fixed_bits(), Some(10));
+        // a range that was already exact keeps its flags as before
+        let qf = QuantalizedFloat::new(10, Some(2), Some(-25.0), Some(25.0));
+        assert_eq!(qf.fixed_bits(), Some(10));
+    }
 
     #[test]
     fn fixed64_matches_byte_reader_at_all_alignments() {
