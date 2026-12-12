@@ -858,7 +858,7 @@ mod tests {
             dec_mul: 0.00097751710563898086547851562500,
             offset: 0.09990234673023223876953125000000,
             bit_count: 10,
-            flags: 2,
+            flags: 0, // quantize(high) == high once rounded to nearest: the round-up flag is dropped, as the engine's encoder does
             no_scale: false,
         };
         assert_eq!(qf, correct);
@@ -870,7 +870,7 @@ mod tests {
             dec_mul: 0.00097751710563898086547851562500,
             offset: 0.09990234673023223876953125000000,
             bit_count: 10,
-            flags: 2,
+            flags: 0, // quantize(high) == high once rounded to nearest: the round-up flag is dropped, as the engine's encoder does
             no_scale: false,
         };
         assert_eq!(qf, correct);
@@ -1050,7 +1050,7 @@ mod tests {
             dec_mul: 0.00392156885936856269836425781250,
             offset: 0.23437500000000000000000000000000,
             bit_count: 8,
-            flags: 2,
+            flags: 0, // quantize(high) == high once rounded to nearest: the round-up flag is dropped, as the engine's encoder does
             no_scale: false,
         };
         assert_eq!(qf, correct);
