@@ -88,6 +88,7 @@ mod tests {
             entity_id: weapon_id as i32,
             props: [(7, Variant::U32(30))].into_iter().collect(),
             entity_type: EntityType::Normal,
+            polymorphic: vec![],
         });
         for (handle, pawn_id) in [(4_361_079, 2935), (6_275_616, 544), (0x47FF, 2047), (0x7FFF, 16383)] {
             parser.players.clear();
@@ -102,6 +103,7 @@ mod tests {
                 .into_iter()
                 .collect(),
                 entity_type: EntityType::PlayerController,
+                polymorphic: vec![],
             });
             parser.entities[pawn_id as usize] = Some(Entity {
                 cls_id: 0,
@@ -114,6 +116,7 @@ mod tests {
                 .into_iter()
                 .collect(),
                 entity_type: EntityType::Normal,
+                polymorphic: vec![],
             });
 
             parser.gather_extra_info(&(controller_id as i32), false).unwrap();

@@ -67,6 +67,9 @@ pub struct ConstructorField {
     pub var_type: String,
     pub send_node: String,
     pub serializer_name: Option<String>,
+    /// Serializers a polymorphic pointer can point to besides its own (e.g. the game mode
+    /// rules of deathmatch), in sendtable order.
+    pub polymorphic_types: Vec<String>,
     pub encoder: String,
     pub encode_flags: i32,
     pub bitcount: i32,
@@ -235,7 +238,7 @@ impl<'a> FirstPassParser<'a> {
         match field.var_name.as_str() {
             "m_PredFloatVariables" | "m_OwnerOnlyPredNetFloatVariables" => field.decoder = NoscaleDecoder,
             "m_OwnerOnlyPredNetVectorVariables" | "m_PredVectorVariables" => field.decoder = VectorNoscaleDecoder,
-            "m_pGameModeRules" => field.decoder = GameModeRulesDecoder,
+            "m_pGameModeRules" => field.decoder = PolymorphicPointerDecoder,
             _ => {}
         };
         if field.encoder == "qangle_precise" {
@@ -354,6 +357,9 @@ pub struct SerializerField {
 pub struct PointerField {
     pub decoder: Decoder,
     pub serializer: Serializer,
+    /// Other serializers a polymorphic pointer can point to. With the pointer comes a type
+    /// index: 0 is `serializer`, i is `polymorphic_types[i - 1]`. Empty for normal pointers.
+    pub polymorphic_types: Vec<Serializer>,
 }
 
 impl ArrayField {
@@ -366,15 +372,26 @@ impl ArrayField {
     }
 }
 impl PointerField {
-    pub fn new(serializer: &Serializer) -> PointerField {
-        let decoder = if serializer.name == "CCSGameModeRules" {
-            Decoder::GameModeRulesDecoder
+    pub fn new(serializer: &Serializer, polymorphic_types: Vec<Serializer>) -> PointerField {
+        let decoder = if !polymorphic_types.is_empty() || serializer.name == "CCSGameModeRules" {
+            Decoder::PolymorphicPointerDecoder
         } else {
             Decoder::BooleanDecoder
         };
         PointerField {
             serializer: serializer.clone(),
             decoder,
+            polymorphic_types,
+        }
+    }
+    pub fn is_polymorphic(&self) -> bool {
+        !self.polymorphic_types.is_empty()
+    }
+    /// Serializer for a type index read with the pointer.
+    pub fn serializer_for(&self, type_index: u32) -> Result<&Serializer, DemoParserError> {
+        match type_index {
+            0 => Ok(&self.serializer),
+            i => self.polymorphic_types.get(i as usize - 1).ok_or(DemoParserError::IllegalPathOp),
         }
     }
 }
@@ -439,6 +456,13 @@ pub fn field_from_msg(
         Some(entry) => entry.clone(),
         None => return Err(DemoParserError::MalformedMessage),
     };
+    let mut polymorphic_types = Vec::with_capacity(field.polymorphic_types.len());
+    for t in &field.polymorphic_types {
+        match serializer_msg.symbols.get(t.polymorphic_field_serializer_name_sym() as usize) {
+            Some(name) => polymorphic_types.push(name.clone()),
+            None => return Err(DemoParserError::MalformedMessage),
+        }
+    }
 
     let f = ConstructorField {
         field_enum_type: None,
@@ -447,6 +471,7 @@ pub fn field_from_msg(
         var_type,
         send_node,
         serializer_name: ser_name,
+        polymorphic_types,
         encoder: enc_name,
         encode_flags: field.encode_flags(),
         low_value: field.low_value(),
@@ -510,6 +535,73 @@ pub fn find_field_with_parent<'b>(fp: &FieldPath, ser: &'b Serializer) -> Result
     }
     Ok((f, parent_is_container))
 }
+
+/// The type an entity's polymorphic pointer currently points to: `path` is the path of the
+/// pointer field, `type_index` the index sent with it (see `PointerField`).
+#[derive(Debug, Clone, Copy)]
+pub struct PolymorphicChoice {
+    pub path: FieldPath,
+    pub type_index: u32,
+}
+
+impl PolymorphicChoice {
+    /// Records the type sent with the pointer at `path`; None (null pointer) forgets it.
+    pub fn set(choices: &mut Vec<PolymorphicChoice>, path: &FieldPath, type_index: Option<u32>) {
+        choices.retain(|c| !same_path(&c.path, path));
+        if let Some(type_index) = type_index {
+            choices.push(PolymorphicChoice { path: *path, type_index });
+        }
+    }
+}
+
+fn same_path(a: &FieldPath, b: &FieldPath) -> bool {
+    a.last == b.last && a.path[..=a.last] == b.path[..=b.last]
+}
+
+/// `find_field_with_parent` for classes with polymorphic pointers: fields below such a pointer
+/// are looked up in the serializer the entity's pointer currently points to.
+pub fn find_field_polymorphic<'b>(fp: &FieldPath, ser: &'b Serializer, choices: &[PolymorphicChoice]) -> Result<(&'b Field, bool), DemoParserError> {
+    if fp.last > 5 {
+        return Err(DemoParserError::IllegalPathOp);
+    }
+    let mut f = match ser.fields.get(fp.path[0] as usize) {
+        Some(entry) => entry,
+        None => return Err(DemoParserError::IllegalPathOp),
+    };
+    let mut parent_is_container = false;
+    for i in 1..=fp.last {
+        parent_is_container = matches!(f, Field::Array(_) | Field::Vector(_));
+        f = match f {
+            Field::Pointer(p) if p.is_polymorphic() => {
+                let type_index = choices
+                    .iter()
+                    .find(|c| c.path.last == i - 1 && c.path.path[..i] == fp.path[..i])
+                    .map_or(0, |c| c.type_index);
+                match p.serializer_for(type_index)?.fields.get(fp.path[i] as usize) {
+                    Some(f) => f,
+                    None => return Err(DemoParserError::IllegalPathOp),
+                }
+            }
+            _ => f.get_inner(fp.path[i] as usize)?,
+        };
+    }
+    Ok((f, parent_is_container))
+}
+
+/// Whether any field of the serializer (nested ones included) is a polymorphic pointer.
+pub fn has_polymorphic_pointer(ser: &Serializer) -> bool {
+    fn field_has(f: &Field) -> bool {
+        match f {
+            Field::Pointer(p) => p.is_polymorphic() || has_polymorphic_pointer(&p.serializer),
+            Field::Serializer(s) => has_polymorphic_pointer(&s.serializer),
+            Field::Array(a) => field_has(&a.field_enum),
+            Field::Vector(v) => field_has(&v.field_enum),
+            Field::Value(_) | Field::None => false,
+        }
+    }
+    ser.fields.iter().any(field_has)
+}
+
 pub fn get_decoder_from_field(field: &Field) -> Result<Decoder, DemoParserError> {
     let decoder = match field {
         Field::Value(inner) => inner.decoder,
@@ -608,7 +700,14 @@ fn create_field(
                 None => return Err(DemoParserError::MalformedMessage),
             };
             if fd.category == FieldCategory::Pointer {
-                Field::Pointer(PointerField::new(ser))
+                let mut polymorphic_types = Vec::with_capacity(fd.polymorphic_types.len());
+                for name in &fd.polymorphic_types {
+                    match serializers.get(name.as_str()) {
+                        Some(ser) => polymorphic_types.push(ser.clone()),
+                        None => return Err(DemoParserError::MalformedMessage),
+                    }
+                }
+                Field::Pointer(PointerField::new(ser, polymorphic_types))
             } else {
                 Field::Serializer(SerializerField::new(ser))
             }
@@ -870,6 +969,7 @@ mod tests {
             var_type: var_type.to_string(),
             send_node: "".to_string(),
             serializer_name: None,
+            polymorphic_types: vec![],
             encoder: encoder.to_string(),
             encode_flags: 0,
             low_value: 0.0,

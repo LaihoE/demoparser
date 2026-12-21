@@ -164,7 +164,7 @@ pub static BASETYPE_DECODERS2: phf::Map<&'static str, Decoder> = phf_map! {
     "color32" => UnsignedDecoder,
     "HSequence" => Unsigned64Decoder,
     "GameTime_t" => NoscaleDecoder,
-    "gamerulesmode_fix" => GameModeRulesDecoder,
+    "gamerulesmode_fix" => PolymorphicPointerDecoder,
 };
 
 pub static BUTTONMAP: phf::Map<&'static str, u64> = phf_map! {

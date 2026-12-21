@@ -4,6 +4,7 @@ use crate::first_pass::prop_controller::PropController;
 use crate::first_pass::read_bits::read_varint;
 use crate::first_pass::read_bits::Bitreader;
 use crate::first_pass::read_bits::DemoParserError;
+use crate::first_pass::sendtables::has_polymorphic_pointer;
 use crate::first_pass::sendtables::Serializer;
 use crate::first_pass::stringtables::parse_userinfo;
 use crate::first_pass::stringtables::StringTable;
@@ -389,6 +390,7 @@ impl<'a> FirstPassParser<'a> {
                     fields: vec![],
                     name: "None".to_string(),
                 },
+                has_polymorphic_pointer: false,
             };
             msg.classes.len() + 1
         ];
@@ -400,6 +402,7 @@ impl<'a> FirstPassParser<'a> {
                 cls_by_id[cls_id as usize] = Class {
                     class_id: cls_id,
                     name: network_name.to_string(),
+                    has_polymorphic_pointer: has_polymorphic_pointer(&ser),
                     serializer: ser,
                 }
             }
