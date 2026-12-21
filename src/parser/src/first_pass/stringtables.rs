@@ -1,5 +1,6 @@
 use super::read_bits::{Bitreader, DemoParserError};
 use crate::first_pass::parser_settings::FirstPassParser;
+use crate::second_pass::entities::PlayerMetaData;
 use crate::second_pass::parser_settings::SecondPassParser;
 use csgoproto::CMsgPlayerInfo;
 use csgoproto::CsvcMsgCreateStringTable;
@@ -29,6 +30,23 @@ pub struct UserInfo {
     pub name: String,
     pub userid: i32,
     pub is_hltv: bool,
+    pub is_bot: bool,
+}
+
+impl UserInfo {
+    /// Entries worth keeping: players with a steamid, and bots (steamid 0). Leaves out
+    /// SourceTV and empty slots.
+    pub fn is_player(&self) -> bool {
+        self.steamid != 0 || (self.is_bot && !self.is_hltv)
+    }
+    /// Whether this entry is the player on a controller. Bots all have steamid 0, so they
+    /// are told apart by name, which is the controller's m_iszPlayerName.
+    pub fn is_same_player(&self, player: &PlayerMetaData) -> bool {
+        match player.steamid {
+            Some(0) => self.steamid == 0 && player.name.as_deref() == Some(self.name.as_str()),
+            steamid => steamid == Some(self.steamid),
+        }
+    }
 }
 
 /// Entries can address any index, but a real table is far below this; guards the resize.
@@ -132,7 +150,7 @@ fn apply_entry(table: &str, key: &str, value: &[u8], baselines: &mut AHashMap<u3
         }
     } else if table == "userinfo" {
         if let Ok(player) = parse_userinfo(value) {
-            if player.steamid != 0 {
+            if player.is_player() {
                 players.insert(player.userid, player);
             }
         }
@@ -229,6 +247,7 @@ pub fn parse_userinfo(bytes: &[u8]) -> Result<UserInfo, DemoParserError> {
     let player = CMsgPlayerInfo::decode(bytes).map_err(|_| DemoParserError::MalformedMessage)?;
     Ok(UserInfo {
         is_hltv: player.ishltv(),
+        is_bot: player.fakeplayer(),
         steamid: player.xuid(),
         name: player.name().to_string(),
         userid: player.userid() & 0xff,

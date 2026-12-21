@@ -111,6 +111,10 @@ impl<'a> SecondPassParser<'a> {
             let mut velocity_indicies: Option<Vec<usize>> = None;
             let mut button_mask: Option<Option<u64>> = None;
             if self.order_by_steamid {
+                // Output keyed by steamid: bots (all steamid 0) can't be told apart there.
+                if player.steamid == Some(0) {
+                    continue;
+                }
                 for prop_info in &self.prop_controller.prop_infos {
                     // find_prop borrows &self; resolve the value before the &mut df_per_player borrow.
                     let val = self.find_prop_with_collect_cache(prop_info, entity_id, player, &mut velocity_indicies, &mut button_mask);
@@ -632,7 +636,7 @@ impl<'a> SecondPassParser<'a> {
     }
     pub fn get_userid(&self, player: &PlayerMetaData) -> Result<Variant, PropCollectionError> {
         for (_, st_player) in &self.stringtable_players {
-            if player.steamid == Some(st_player.steamid) {
+            if st_player.is_same_player(player) {
                 return Ok(Variant::I32(st_player.userid));
             }
         }
@@ -744,9 +748,9 @@ impl<'a> SecondPassParser<'a> {
     /// materialised so that the two rows would be adjacent ticks. They are now
     /// kept directly, one small record per player.
     pub fn collect_velocity(&self, player: &PlayerMetaData) -> Result<Variant, PropCollectionError> {
-        if let Some(s) = player.steamid {
-            let x = self.velocity_from_history(s, CoordinateAxis::X)?;
-            let y = self.velocity_from_history(s, CoordinateAxis::Y)?;
+        if let Some(c) = player.controller_entid {
+            let x = self.velocity_from_history(c, CoordinateAxis::X)?;
+            let y = self.velocity_from_history(c, CoordinateAxis::Y)?;
             if let (Variant::F32(x), Variant::F32(y)) = (x, y) {
                 return Ok(Variant::F32((f32::powi(x, 2) + f32::powi(y, 2)).sqrt()));
             }
@@ -756,8 +760,8 @@ impl<'a> SecondPassParser<'a> {
 
     /// Same formula as the old `velocity_from_indicies`: difference between the
     /// two most recent sampled positions, scaled by the tick rate.
-    fn velocity_from_history(&self, steamid: u64, axis: CoordinateAxis) -> Result<Variant, PropCollectionError> {
-        let h = self.velocity_history.get(&steamid).ok_or(PropCollectionError::VelocityNotFound)?;
+    fn velocity_from_history(&self, controller_entid: i32, axis: CoordinateAxis) -> Result<Variant, PropCollectionError> {
+        let h = self.velocity_history.get(&controller_entid).ok_or(PropCollectionError::VelocityNotFound)?;
         let (last, prev) = match (h.last, h.prev) {
             (Some(l), Some(p)) => (l, p),
             _ => return Err(PropCollectionError::VelocityNotFound),
@@ -794,6 +798,9 @@ impl<'a> SecondPassParser<'a> {
             if !self.wanted_players.is_empty() && !self.wanted_players.contains(&steamid) {
                 continue;
             }
+            let Some(controller_entid) = player.controller_entid else {
+                continue;
+            };
             let x = self.collect_cell_coordinate_player(CoordinateAxis::X, entity_id);
             let y = self.collect_cell_coordinate_player(CoordinateAxis::Y, entity_id);
             let z = self.collect_cell_coordinate_player(CoordinateAxis::Z, entity_id);
@@ -805,10 +812,13 @@ impl<'a> SecondPassParser<'a> {
                 Ok(Variant::I32(start)) => Some(start),
                 _ => None,
             });
-            updates.push((steamid, xyz, pawn_lifetime_start));
+            updates.push((controller_entid, xyz, pawn_lifetime_start));
         }
-        for (steamid, xyz, pawn_lifetime_start) in updates {
-            self.velocity_history.entry(steamid).or_default().push(self.tick, xyz, pawn_lifetime_start);
+        for (controller_entid, xyz, pawn_lifetime_start) in updates {
+            self.velocity_history
+                .entry(controller_entid)
+                .or_default()
+                .push(self.tick, xyz, pawn_lifetime_start);
         }
     }
     fn collect_velocity_cached(&self, player: &PlayerMetaData, _indicies_cache: &mut Option<Vec<usize>>) -> Result<Variant, PropCollectionError> {
@@ -816,8 +826,8 @@ impl<'a> SecondPassParser<'a> {
         self.collect_velocity(player)
     }
     pub fn collect_velocity_axis(&self, player: &PlayerMetaData, axis: CoordinateAxis) -> Result<Variant, PropCollectionError> {
-        if let Some(s) = player.steamid {
-            return self.velocity_from_history(s, axis);
+        if let Some(c) = player.controller_entid {
+            return self.velocity_from_history(c, axis);
         }
         return Err(PropCollectionError::PlayerNotFound);
     }
@@ -1303,13 +1313,8 @@ impl<'a> SecondPassParser<'a> {
                 _ => None,
             };
             if let Some(e) = player_entid {
-                if e != PLAYER_ENTITY_HANDLE_MISSING && steamid != Some(0) && team_num != Some(SPECTATOR_TEAM_NUM) {
-                    match self.should_remove(steamid) {
-                        Some(eid) => {
-                            self.players.remove(&eid);
-                        }
-                        None => {}
-                    }
+                if e != PLAYER_ENTITY_HANDLE_MISSING && team_num != Some(SPECTATOR_TEAM_NUM) {
+                    self.remove_previous_entry(steamid, *entity_id);
                     self.players.insert(
                         e,
                         PlayerMetaData {
@@ -1325,13 +1330,12 @@ impl<'a> SecondPassParser<'a> {
         }
         Ok(())
     }
-    pub fn should_remove(&self, steamid: Option<u64>) -> Option<i32> {
-        for (entid, player) in &self.players {
-            if player.steamid == steamid {
-                return Some(*entid);
-            }
-        }
-        None
+    /// Before a controller's pawn is (re)inserted: drops the entry of the same controller (its
+    /// previous pawn) and the entry of the same steamid (the player reconnected on another
+    /// controller). Bots all have steamid 0, so they are only matched by controller.
+    pub fn remove_previous_entry(&mut self, steamid: Option<u64>, controller_entid: i32) {
+        self.players
+            .retain(|_, p| p.controller_entid != Some(controller_entid) && (steamid == Some(0) || p.steamid != steamid));
     }
 }
 
