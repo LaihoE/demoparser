@@ -13,6 +13,8 @@ use csgoproto::CMsgQAngle;
 use csgoproto::CsgoUserCmdPb;
 use prost::Message;
 
+const MAX_REPEATED_COUNT: usize = 1 << 16;
+
 #[derive(Clone, PartialEq, Message)]
 struct DeltaBaseUserCmdPb {
     #[prost(int32, optional, tag = "1")]
@@ -288,6 +290,9 @@ where
                     return None;
                 }
                 let count = usize::try_from(marker >> 3).ok()?;
+                if count > MAX_REPEATED_COUNT {
+                    return None;
+                }
                 messages.resize(count, M::default());
                 declared_count = Some(count);
                 bytes = after_marker;
@@ -422,6 +427,17 @@ mod tests {
         assert_eq!(decoded.len(), 2);
         assert_eq!(decoded[0].button, Some(1));
         assert_eq!(decoded[1].button, Some(2048));
+    }
+
+    #[test]
+    fn repeated_marker_rejects_implausible_count() {
+        for count in [1u64 << 60, (MAX_REPEATED_COUNT as u64) + 1] {
+            let mut marker = Vec::new();
+            write_varint((count << 3) | 7, &mut marker);
+            let payload = prost::bytes::Bytes::from(marker);
+
+            assert!(decode_repeated::<csgoproto::CSubtickMoveStep>(&[payload], MessageSchema::SubtickMove, &[]).is_none());
+        }
     }
 
     #[test]
