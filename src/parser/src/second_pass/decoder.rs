@@ -30,7 +30,7 @@ pub enum Decoder {
     BaseDecoder,
     AmmoDecoder,
     QanglePresDecoder,
-    GameModeRulesDecoder,
+    PolymorphicPointerDecoder,
     BinaryBlockDecoder,
 }
 #[derive(Debug, Clone)]
@@ -68,7 +68,7 @@ impl<'a> Bitreader<'a> {
             VectorFloatCoordDecoder => Ok(Variant::VecXYZ(self.decode_vector_float_coord()?)),
             AmmoDecoder => Ok(Variant::U32(self.decode_ammo()?)),
             QanglePresDecoder => Ok(Variant::VecXYZ(self.decode_qangle_variant_pres()?)),
-            GameModeRulesDecoder => Ok(Variant::Bool(self.decode_poly()?)),
+            PolymorphicPointerDecoder => Ok(Variant::Bool(self.decode_poly()?.0)),
             BinaryBlockDecoder => Ok(Variant::String(self.decode_binary_block()?)),
         }
     }
@@ -132,10 +132,11 @@ impl<'a> Bitreader<'a> {
         Ok(String::from_utf8_lossy(&bytes).to_string())
     }
 
-    pub fn decode_poly(&mut self) -> Result<bool, DemoParserError> {
-        let b = self.read_boolean()?;
-        let _idx = self.read_u_bit_var()?;
-        Ok(b)
+    /// Polymorphic pointer: whether it is set, then the index of the type it points to.
+    pub fn decode_poly(&mut self) -> Result<(bool, u32), DemoParserError> {
+        let is_set = self.read_boolean()?;
+        let type_index = self.read_u_bit_var()?;
+        Ok((is_set, type_index))
     }
     pub fn decode_qangle_variant_pres(&mut self) -> Result<[f32; 3], DemoParserError> {
         let mut v = [0.0; 3];

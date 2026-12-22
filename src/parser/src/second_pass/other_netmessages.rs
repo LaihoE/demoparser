@@ -14,6 +14,9 @@ pub struct Class {
     pub class_id: i32,
     pub name: String,
     pub serializer: Serializer,
+    /// The serializer has a polymorphic pointer: its entities resolve paths through
+    /// `find_field_polymorphic`.
+    pub has_polymorphic_pointer: bool,
 }
 
 impl<'a> SecondPassParser<'a> {

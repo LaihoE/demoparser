@@ -4,11 +4,13 @@ use crate::first_pass::prop_controller::PropController;
 use crate::first_pass::read_bits::Bitreader;
 use crate::first_pass::read_bits::DemoParserError;
 use crate::first_pass::sendtables::find_field;
+use crate::first_pass::sendtables::find_field_polymorphic;
 use crate::first_pass::sendtables::find_field_with_parent;
 use crate::first_pass::sendtables::get_decoder_from_field;
 use crate::first_pass::sendtables::get_propinfo;
 use crate::first_pass::sendtables::Field;
 use crate::first_pass::sendtables::FieldInfo;
+use crate::first_pass::sendtables::PolymorphicChoice;
 use crate::first_pass::sendtables::Serializer;
 use crate::second_pass::collect_data::PropType;
 use crate::second_pass::game_events::GameEventInfo;
@@ -312,6 +314,8 @@ pub struct Entity {
     pub entity_id: i32,
     pub props: AHashMap<u32, Variant>,
     pub entity_type: EntityType,
+    /// Types of the entity's polymorphic pointers (only classes that have them).
+    pub polymorphic: Vec<PolymorphicChoice>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -536,7 +540,20 @@ impl<'a> SecondPassParser<'a> {
         let mut i = 0;
         while i < paths.len() {
             let path = &paths[i];
-            let (field, parent_is_container) = find_field_with_parent(path, &class.serializer)?;
+            let (field, parent_is_container) = if class.has_polymorphic_pointer {
+                find_field_polymorphic(path, &class.serializer, &entity.polymorphic)?
+            } else {
+                find_field_with_parent(path, &class.serializer)?
+            };
+            // Needed or not, the type of a polymorphic pointer decides how the paths below it
+            // are read.
+            if let Field::Pointer(p) = field {
+                if p.is_polymorphic() {
+                    decode_polymorphic_pointer(bitreader, entity, path)?;
+                    i += 1;
+                    continue;
+                }
+            }
             let decoder = get_decoder_from_field(field)?;
             // Decide from the field's base prop id first (what get_propinfo starts from): it only
             // remaps the flattened constant props, and their remapped ids stay inside the same
@@ -756,10 +773,16 @@ impl<'a> SecondPassParser<'a> {
         };
 
         for path in self.paths.iter().take(n_updates) {
-            let field = find_field(&path, &class.serializer)?;
+            let field = if class.has_polymorphic_pointer {
+                find_field_polymorphic(path, &class.serializer, &entity.polymorphic)?.0
+            } else {
+                find_field(&path, &class.serializer)?
+            };
             let field_info = get_propinfo(&field, path);
-            let decoder = get_decoder_from_field(field)?;
-            let result = bitreader.decode(&decoder, self.qf_mapper)?;
+            let result = match field {
+                Field::Pointer(p) if p.is_polymorphic() => decode_polymorphic_pointer(bitreader, entity, path)?,
+                _ => bitreader.decode(&get_decoder_from_field(field)?, self.qf_mapper)?,
+            };
 
             // listen_to_props()
             if self.list_props {
@@ -933,6 +956,7 @@ impl<'a> SecondPassParser<'a> {
             cls_id,
             props: AHashMap::with_capacity(0),
             entity_type,
+            polymorphic: vec![],
         };
         if self.entities.len() as i32 <= *entity_id {
             // if corrupt, this can cause oom allocations
@@ -996,6 +1020,13 @@ impl<'a> SecondPassParser<'a> {
     }
 }
 
+/// Reads a polymorphic pointer and remembers which type the entity's pointer now points to.
+fn decode_polymorphic_pointer(bitreader: &mut Bitreader, entity: &mut Entity, path: &FieldPath) -> Result<Variant, DemoParserError> {
+    let (is_set, type_index) = bitreader.decode_poly()?;
+    PolymorphicChoice::set(&mut entity.polymorphic, path, is_set.then_some(type_index));
+    Ok(Variant::Bool(is_set))
+}
+
 /// Filler for list slots that have not been updated yet (same kind as the element).
 fn zero_like(v: &Variant) -> Variant {
     match v {
@@ -1055,4 +1086,191 @@ fn is_grenade_prop(full_name: &str) -> bool {
         }
     }
     false
+}
+
+#[cfg(test)]
+mod polymorphic_pointer_tests {
+    use super::*;
+    use crate::first_pass::parser_settings::FirstPassParser;
+    use crate::first_pass::sendtables::{has_polymorphic_pointer, PointerField, ValueField};
+    use crate::second_pass::decoder::Decoder::{self, NoscaleDecoder, SignedDecoder, StringDecoder};
+    use std::sync::Arc;
+
+    /// Bits in the order the Bitreader reads them (LSB first).
+    #[derive(Default)]
+    struct BitWriter {
+        bytes: Vec<u8>,
+        n: usize,
+    }
+    impl BitWriter {
+        fn bits(&mut self, value: u64, count: usize) {
+            for i in 0..count {
+                if self.n.is_multiple_of(8) {
+                    self.bytes.push(0);
+                }
+                self.bytes[self.n / 8] |= (((value >> i) & 1) as u8) << (self.n % 8);
+                self.n += 1;
+            }
+        }
+        fn bytes(&mut self, b: &[u8]) {
+            for x in b {
+                self.bits(*x as u64, 8);
+            }
+        }
+    }
+
+    fn fp(p: &[i32]) -> FieldPath {
+        let mut path = [0; 7];
+        path[..p.len()].copy_from_slice(p);
+        FieldPath { path, last: p.len() - 1 }
+    }
+
+    fn value(decoder: Decoder, name: &str) -> Field {
+        Field::Value(ValueField::new(decoder, name))
+    }
+
+    /// CCSGameRules' m_pGameModeRules as sent in a deathmatch demo: the pointer's own type
+    /// (CCSGameModeRules) has no fields, the deathmatch type has three. Type index 1 is the
+    /// first polymorphic type.
+    fn game_rules_class() -> Class {
+        let base = Serializer {
+            name: "CCSGameModeRules".to_string(),
+            fields: vec![],
+        };
+        let deathmatch = Serializer {
+            name: "CCSGameModeRules_Deathmatch".to_string(),
+            fields: vec![
+                value(NoscaleDecoder, "m_flDMBonusStartTime"),
+                value(NoscaleDecoder, "m_flDMBonusTimeLength"),
+                value(StringDecoder, "m_sDMBonusWeapon"),
+            ],
+        };
+        let noop = Serializer {
+            name: "CCSGameModeRules_Noop".to_string(),
+            fields: vec![],
+        };
+        let serializer = Serializer {
+            name: "CCSGameRules".to_string(),
+            fields: vec![
+                value(SignedDecoder, "m_nTotalPausedTicks"),
+                Field::Pointer(PointerField::new(&base, vec![deathmatch, noop])),
+                value(SignedDecoder, "m_iRoundTime"),
+            ],
+        };
+        Class {
+            class_id: 0,
+            name: "CCSGameRules".to_string(),
+            has_polymorphic_pointer: has_polymorphic_pointer(&serializer),
+            serializer,
+        }
+    }
+
+    /// Baseline-like update: the pointer set to the deathmatch type, its three fields and the
+    /// field after the pointer.
+    fn deathmatch_update() -> (Vec<FieldPath>, BitWriter) {
+        let paths = vec![fp(&[0]), fp(&[1]), fp(&[1, 0]), fp(&[1, 1]), fp(&[1, 2]), fp(&[2])];
+        let mut w = BitWriter::default();
+        w.bytes(&[0]); // m_nTotalPausedTicks = 0
+        w.bits(1, 1); // pointer set
+        w.bits(1, 6); // type index 1 (ubitvar)
+        w.bits(44.5f32.to_bits() as u64, 32);
+        w.bits(30.0f32.to_bits() as u64, 32);
+        w.bytes(b"weapon_ak47\0");
+        w.bytes(&[0xE6, 0x01]); // m_iRoundTime = 115 (zigzag varint)
+        (paths, w)
+    }
+
+    fn with_parser(class: Class, f: impl FnOnce(&mut SecondPassParser)) {
+        let huffman = vec![];
+        let settings = ParserInputs {
+            real_name_to_og_name: Default::default(),
+            wanted_players: vec![],
+            wanted_player_props: vec![],
+            wanted_other_props: vec![],
+            wanted_prop_states: Default::default(),
+            wanted_ticks: vec![],
+            wanted_events: vec![],
+            parse_ents: true,
+            parse_projectiles: false,
+            parse_grenades: false,
+            parse_weapons: false,
+            vector_props_as_lists: false,
+            only_header: false,
+            only_convars: false,
+            huffman_lookup_table: &huffman,
+            order_by_steamid: false,
+            list_props: false,
+            fallback_bytes: None,
+        };
+        let mut first_pass = FirstPassParser::new(&settings);
+        first_pass.cls_by_id = Some(Arc::new(vec![class]));
+        let mut parser = SecondPassParser::new(first_pass.create_first_pass_output().unwrap(), 0, false, None).unwrap();
+        parser.entities.resize(10, None);
+        parser.entities[5] = Some(Entity {
+            cls_id: 0,
+            entity_id: 5,
+            props: AHashMap::default(),
+            entity_type: EntityType::Rules,
+            polymorphic: vec![],
+        });
+        f(&mut parser);
+    }
+
+    fn choices(parser: &SecondPassParser) -> Vec<(Vec<i32>, u32)> {
+        let entity = parser.entities[5].as_ref().unwrap();
+        entity
+            .polymorphic
+            .iter()
+            .map(|c| (c.path.path[..=c.path.last].to_vec(), c.type_index))
+            .collect()
+    }
+
+    #[test]
+    fn fields_below_a_polymorphic_pointer_use_the_type_sent_with_it() {
+        let class = game_rules_class();
+        assert!(class.has_polymorphic_pointer);
+        with_parser(class, |parser| {
+            let (paths, w) = deathmatch_update();
+            parser.paths[..paths.len()].copy_from_slice(&paths);
+            let mut br = Bitreader::new(&w.bytes);
+            parser.decode_entity_update(&mut br, 5, paths.len(), false, true, &mut vec![]).unwrap();
+            assert_eq!(br.bit_pos(), w.n);
+            assert_eq!(choices(parser), vec![(vec![1], 1)]);
+
+            // A later update of a deathmatch field alone resolves through the kept type.
+            parser.paths[0] = fp(&[1, 0]);
+            let mut w = BitWriter::default();
+            w.bits(60.0f32.to_bits() as u64, 32);
+            let mut br = Bitreader::new(&w.bytes);
+            parser.decode_entity_update(&mut br, 5, 1, false, false, &mut vec![]).unwrap();
+            assert_eq!(br.bit_pos(), 32);
+
+            // The pointer switched to the Noop type, which has no fields.
+            parser.paths[0] = fp(&[1]);
+            let mut w = BitWriter::default();
+            w.bits(1, 1);
+            w.bits(2, 6);
+            let mut br = Bitreader::new(&w.bytes);
+            parser.decode_entity_update(&mut br, 5, 1, false, false, &mut vec![]).unwrap();
+            assert_eq!(choices(parser), vec![(vec![1], 2)]);
+            parser.paths[0] = fp(&[1, 0]);
+            let mut br = Bitreader::new(&[0; 8]);
+            assert!(matches!(
+                parser.decode_entity_update(&mut br, 5, 1, false, false, &mut vec![]),
+                Err(DemoParserError::IllegalPathOp)
+            ));
+        });
+    }
+
+    #[test]
+    fn needed_props_mode_reads_the_type_of_a_polymorphic_pointer() {
+        with_parser(game_rules_class(), |parser| {
+            let (paths, w) = deathmatch_update();
+            parser.paths[..paths.len()].copy_from_slice(&paths);
+            let mut br = Bitreader::new(&w.bytes);
+            parser.decode_needed_values(&mut br, 5, 0, paths.len() - 1, true, &mut vec![], false).unwrap();
+            assert_eq!(br.bit_pos(), w.n);
+            assert_eq!(choices(parser), vec![(vec![1], 1)]);
+        });
+    }
 }
