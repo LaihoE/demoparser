@@ -268,7 +268,7 @@ impl<'a> FirstPassParser<'a> {
                 if item.table_name() == "userinfo" {
                     for i in &item.items {
                         if let Ok(player) = parse_userinfo(&i.data()) {
-                            if player.steamid != 0 {
+                            if player.is_player() {
                                 self.stringtable_players.insert(player.userid, player);
                             }
                         }

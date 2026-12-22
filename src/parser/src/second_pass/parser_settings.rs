@@ -61,8 +61,9 @@ impl VelocitySample {
 }
 
 pub struct SecondPassParser<'a> {
-    /// Per-player position history used by `collect_velocity`.
-    pub velocity_history: AHashMap<u64, VelocitySample>,
+    /// Per-player position history used by `collect_velocity`, by controller entity (bots all
+    /// have steamid 0).
+    pub velocity_history: AHashMap<i32, VelocitySample>,
     pub start_end_offset: Option<StartEndOffset>,
     pub qf_mapper: &'a QfMapper,
     pub prop_controller: &'a PropController,
