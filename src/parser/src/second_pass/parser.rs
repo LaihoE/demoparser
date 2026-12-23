@@ -243,6 +243,7 @@ impl<'a> SecondPassParser<'a> {
         while bitreader.bits_remaining().unwrap_or(0) > 8 {
             let msg_type = bitreader.read_u_bit_var()?;
             let size = bitreader.read_varint()?;
+            bitreader.check_bytes_left(size as usize)?;
             if buf.len() < size as usize {
                 buf.resize(size as usize, 0)
             }
@@ -466,7 +467,45 @@ impl<'a> SecondPassParser<'a> {
 
 #[cfg(test)]
 mod tests {
-    use super::button_state_masks;
+    use super::*;
+    use crate::first_pass::parser_settings::ParserInputs;
+    use std::sync::Arc;
+
+    #[test]
+    fn message_size_past_the_packet_does_not_grow_the_buffer() {
+        let huffman = vec![];
+        let settings = ParserInputs {
+            real_name_to_og_name: Default::default(),
+            wanted_players: vec![],
+            wanted_player_props: vec![],
+            wanted_other_props: vec![],
+            wanted_prop_states: Default::default(),
+            wanted_ticks: vec![],
+            wanted_events: vec![],
+            parse_ents: true,
+            parse_projectiles: false,
+            parse_grenades: false,
+            parse_weapons: false,
+            vector_props_as_lists: false,
+            only_header: false,
+            only_convars: false,
+            huffman_lookup_table: &huffman,
+            order_by_steamid: false,
+            list_props: false,
+            fallback_bytes: None,
+        };
+        let mut first_pass = FirstPassParser::new(&settings);
+        first_pass.cls_by_id = Some(Arc::new(vec![]));
+        let mut parser = SecondPassParser::new(first_pass.create_first_pass_output().unwrap(), 0, false, None).unwrap();
+
+        // Message type 0 (6 bits), then the size as a varint: 1 << 20.
+        let size: u32 = 0x40_80_80;
+        let bytes = (size << 6).to_le_bytes();
+        let mut buf = vec![];
+        let result = parser.parse_packet_from_bitreader(&mut Bitreader::new(&bytes), &mut buf, true, false);
+        assert!(matches!(result, Err(DemoParserError::FailedByteRead(_))));
+        assert!(buf.is_empty());
+    }
 
     #[test]
     fn reconstructs_all_button_state_sequences() {
