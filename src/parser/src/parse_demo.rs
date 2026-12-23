@@ -468,6 +468,14 @@ mod cut_recording_tests {
         Ok(output.game_events.iter().filter(|e| e.name == "round_end").count())
     }
 
+    #[test]
+    fn file_shorter_than_the_header_is_an_error() {
+        let header = b"PBDEMS2\0\0\0\0\0\0\0\0\0";
+        for len in 0..header.len() {
+            assert_eq!(round_ends(&header[..len]), Err(DemoParserError::OutOfBytesError));
+        }
+    }
+
     /// A recording cut off mid-frame: the server wrote one byte of the next Packet frame
     /// (its command, 7), then the SpawnGroups and FileInfo frames, and the header points
     /// at them. Built from test_demo.dem: that byte goes where its Stop frame was, and the
