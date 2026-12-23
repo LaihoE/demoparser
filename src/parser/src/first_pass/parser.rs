@@ -397,7 +397,8 @@ impl<'a> FirstPassParser<'a> {
             let network_name = class_t.network_name();
 
             if let Some(ser) = serializers.remove(network_name) {
-                cls_by_id[cls_id as usize] = Class {
+                let entry = cls_by_id.get_mut(cls_id as usize).ok_or(DemoParserError::ClsIdOutOfBounds)?;
+                *entry = Class {
                     class_id: cls_id,
                     name: network_name.to_string(),
                     serializer: ser,
