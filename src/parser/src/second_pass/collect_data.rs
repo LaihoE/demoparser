@@ -89,26 +89,27 @@ impl<'a> SecondPassParser<'a> {
         }
         // iterate every player and every wanted prop name
         // if either one is missing then push None to output
-        for (entity_id, player) in &self.players {
-            // iterate every wanted prop state
-            // if any prop's state for this tick is not the wanted state, dont extract info from tick
-            for wanted_prop_state_info in &self.prop_controller.wanted_prop_state_infos {
-                match self.find_prop(&wanted_prop_state_info.base, entity_id, player) {
-                    Ok(prop) => {
-                        if prop != wanted_prop_state_info.wanted_prop_state {
-                            return;
-                        }
-                    }
-                    Err(_e) => return,
-                }
-            }
-
+        'players: for (entity_id, player) in &self.players {
             // Player-constant work hoisted out of the per-prop loop: steamid, the wanted-player
             // filter (same verdict for every prop -> skip the whole player), and the df_per_player
             // bucket init. Behaviour-identical to the per-prop version.
             let player_steamid = player.steamid.unwrap_or(0);
             if !self.wanted_players.is_empty() && !self.wanted_players.contains(&player_steamid) {
                 continue;
+            }
+            // Check the wanted prop states for this player only. If any state doesn't
+            // match (or has no value), skip this player on this tick; other players are
+            // unaffected. Game-wide props (e.g. game rules) have the same value for every
+            // player, so for those this still excludes the whole tick.
+            for wanted_prop_state_info in &self.prop_controller.wanted_prop_state_infos {
+                match self.find_prop(&wanted_prop_state_info.base, entity_id, player) {
+                    Ok(prop) => {
+                        if prop != wanted_prop_state_info.wanted_prop_state {
+                            continue 'players;
+                        }
+                    }
+                    Err(_e) => continue 'players,
+                }
             }
             let mut velocity_indicies: Option<Vec<usize>> = None;
             let mut button_mask: Option<Option<u64>> = None;
@@ -773,28 +774,28 @@ impl<'a> SecondPassParser<'a> {
     }
 
     /// Updates the history. Called exactly once per tick, at the end of the tick,
-    /// and on filtered-out ticks as well -- otherwise consecutive entries would no
-    /// longer be consecutive ticks and velocity would change.
+    /// and on ticks skipped by wanted_ticks as well -- otherwise consecutive entries
+    /// would no longer be consecutive ticks and velocity would change. Players
+    /// excluded by the prop-state filter get no entry on that tick, just as they get
+    /// no row in collect_entities.
     pub fn update_velocity_history(&mut self) {
-        // Same player selection as the main collection loop: first the prop-state
-        // filter (which cancels the whole tick), then wanted_players.
-        for wanted_prop_state_info in &self.prop_controller.wanted_prop_state_infos {
-            for (entity_id, player) in &self.players {
-                match self.find_prop(&wanted_prop_state_info.base, entity_id, player) {
-                    Ok(prop) => {
-                        if prop != wanted_prop_state_info.wanted_prop_state {
-                            return;
-                        }
-                    }
-                    Err(_e) => return,
-                }
-            }
-        }
+        // Same player selection as the main collection loop: wanted_players first,
+        // then the per-player prop-state filter.
         let mut updates = Vec::with_capacity(self.players.len());
-        for (entity_id, player) in &self.players {
+        'players: for (entity_id, player) in &self.players {
             let steamid = player.steamid.unwrap_or(0);
             if !self.wanted_players.is_empty() && !self.wanted_players.contains(&steamid) {
                 continue;
+            }
+            for wanted_prop_state_info in &self.prop_controller.wanted_prop_state_infos {
+                match self.find_prop(&wanted_prop_state_info.base, entity_id, player) {
+                    Ok(prop) => {
+                        if prop != wanted_prop_state_info.wanted_prop_state {
+                            continue 'players;
+                        }
+                    }
+                    Err(_e) => continue 'players,
+                }
             }
             let x = self.collect_cell_coordinate_player(CoordinateAxis::X, entity_id);
             let y = self.collect_cell_coordinate_player(CoordinateAxis::Y, entity_id);
