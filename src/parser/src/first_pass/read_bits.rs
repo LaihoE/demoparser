@@ -183,15 +183,8 @@ impl<'a> Bitreader<'a> {
     pub fn read_boolean(&mut self) -> Result<bool, DemoParserError> {
         Ok(self.read_nbits(1)? != 0)
     }
-    pub fn read_n_bytes(&mut self, n: usize) -> Result<Vec<u8>, DemoParserError> {
-        let mut bytes = vec![0_u8; n];
-        self.read_n_bytes_mut(n, &mut bytes)?;
-        Ok(bytes)
-    }
-    pub fn read_n_bytes_mut(&mut self, n: usize, buf: &mut [u8]) -> Result<(), DemoParserError> {
-        if buf.len() < n {
-            return Err(DemoParserError::MalformedMessage);
-        }
+    /// Sizes come from the file: check them against the data before making room for them.
+    pub fn check_bytes_left(&mut self, n: usize) -> Result<(), DemoParserError> {
         let remaining = self.bits_remaining().unwrap_or(0);
         if n.checked_mul(8).map_or(true, |bits| bits > remaining) {
             return Err(DemoParserError::FailedByteRead(format!(
@@ -200,6 +193,19 @@ impl<'a> Bitreader<'a> {
                 n,
             )));
         }
+        Ok(())
+    }
+    pub fn read_n_bytes(&mut self, n: usize) -> Result<Vec<u8>, DemoParserError> {
+        self.check_bytes_left(n)?;
+        let mut bytes = vec![0_u8; n];
+        self.read_n_bytes_mut(n, &mut bytes)?;
+        Ok(bytes)
+    }
+    pub fn read_n_bytes_mut(&mut self, n: usize, buf: &mut [u8]) -> Result<(), DemoParserError> {
+        if buf.len() < n {
+            return Err(DemoParserError::MalformedMessage);
+        }
+        self.check_bytes_left(n)?;
         let byte = self.pos >> 3;
         let shift = (self.pos & 7) as u32;
         if shift == 0 {
