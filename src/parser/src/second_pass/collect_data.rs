@@ -89,26 +89,27 @@ impl<'a> SecondPassParser<'a> {
         }
         // iterate every player and every wanted prop name
         // if either one is missing then push None to output
-        for (entity_id, player) in &self.players {
-            // iterate every wanted prop state
-            // if any prop's state for this tick is not the wanted state, dont extract info from tick
-            for wanted_prop_state_info in &self.prop_controller.wanted_prop_state_infos {
-                match self.find_prop(&wanted_prop_state_info.base, entity_id, player) {
-                    Ok(prop) => {
-                        if prop != wanted_prop_state_info.wanted_prop_state {
-                            return;
-                        }
-                    }
-                    Err(_e) => return,
-                }
-            }
-
+        'players: for (entity_id, player) in &self.players {
             // Player-constant work hoisted out of the per-prop loop: steamid, the wanted-player
             // filter (same verdict for every prop -> skip the whole player), and the df_per_player
             // bucket init. Behaviour-identical to the per-prop version.
             let player_steamid = player.steamid.unwrap_or(0);
             if !self.wanted_players.is_empty() && !self.wanted_players.contains(&player_steamid) {
                 continue;
+            }
+            // Check the wanted prop states for this player only. If any state doesn't
+            // match (or has no value), skip this player on this tick; other players are
+            // unaffected. Game-wide props (e.g. game rules) have the same value for every
+            // player, so for those this still excludes the whole tick.
+            for wanted_prop_state_info in &self.prop_controller.wanted_prop_state_infos {
+                match self.find_prop(&wanted_prop_state_info.base, entity_id, player) {
+                    Ok(prop) => {
+                        if prop != wanted_prop_state_info.wanted_prop_state {
+                            continue 'players;
+                        }
+                    }
+                    Err(_e) => continue 'players,
+                }
             }
             let mut velocity_indicies: Option<Vec<usize>> = None;
             let mut button_mask: Option<Option<u64>> = None;
@@ -773,28 +774,28 @@ impl<'a> SecondPassParser<'a> {
     }
 
     /// Updates the history. Called exactly once per tick, at the end of the tick,
-    /// and on filtered-out ticks as well -- otherwise consecutive entries would no
-    /// longer be consecutive ticks and velocity would change.
+    /// and on ticks skipped by wanted_ticks as well -- otherwise consecutive entries
+    /// would no longer be consecutive ticks and velocity would change. Players
+    /// excluded by the prop-state filter get no entry on that tick, just as they get
+    /// no row in collect_entities.
     pub fn update_velocity_history(&mut self) {
-        // Same player selection as the main collection loop: first the prop-state
-        // filter (which cancels the whole tick), then wanted_players.
-        for wanted_prop_state_info in &self.prop_controller.wanted_prop_state_infos {
-            for (entity_id, player) in &self.players {
-                match self.find_prop(&wanted_prop_state_info.base, entity_id, player) {
-                    Ok(prop) => {
-                        if prop != wanted_prop_state_info.wanted_prop_state {
-                            return;
-                        }
-                    }
-                    Err(_e) => return,
-                }
-            }
-        }
+        // Same player selection as the main collection loop: wanted_players first,
+        // then the per-player prop-state filter.
         let mut updates = Vec::with_capacity(self.players.len());
-        for (entity_id, player) in &self.players {
+        'players: for (entity_id, player) in &self.players {
             let steamid = player.steamid.unwrap_or(0);
             if !self.wanted_players.is_empty() && !self.wanted_players.contains(&steamid) {
                 continue;
+            }
+            for wanted_prop_state_info in &self.prop_controller.wanted_prop_state_infos {
+                match self.find_prop(&wanted_prop_state_info.base, entity_id, player) {
+                    Ok(prop) => {
+                        if prop != wanted_prop_state_info.wanted_prop_state {
+                            continue 'players;
+                        }
+                    }
+                    Err(_e) => continue 'players,
+                }
             }
             let x = self.collect_cell_coordinate_player(CoordinateAxis::X, entity_id);
             let y = self.collect_cell_coordinate_player(CoordinateAxis::Y, entity_id);
@@ -1480,5 +1481,129 @@ mod inventory_tests {
         assert_eq!(names, Ok(Variant::StringVec(vec![])));
         assert_eq!(ids, Ok(Variant::U32Vec(vec![])));
         assert_eq!(bitmask, Ok(Variant::U64(0)));
+    }
+}
+
+// Prop-state filtering (wanted_prop_states), checked against manually filtering
+// an unfiltered parse of the same demo.
+#[cfg(test)]
+mod prop_state_tests {
+    use crate::first_pass::parser_settings::ParserInputs;
+    use crate::first_pass::prop_controller::*;
+    use crate::parse_demo::{DemoOutput, Parser, ParsingMode};
+    use crate::second_pass::parser_settings::create_huffman_lookup_table;
+    use crate::second_pass::variants::{VarVec, Variant};
+    use ahash::AHashMap;
+    use memmap2::MmapOptions;
+    use std::fs::File;
+
+    const PLAYER: u64 = 76561198244754626;
+    const ALIVE: &str = "CCSPlayerController.m_bPawnIsAlive";
+    const BOMB_PLANTED: &str = "CCSGameRulesProxy.CCSGameRules.m_bBombPlanted";
+
+    /// (tick, steamid, X as bits) for one row.
+    type Row = (Option<i32>, Option<u64>, Option<u32>);
+
+    fn parse(wanted_players: Vec<u64>, wanted_player_props: Vec<String>, wanted_prop_states: AHashMap<String, Variant>) -> DemoOutput {
+        let huf = create_huffman_lookup_table();
+        let settings = ParserInputs {
+            wanted_players,
+            real_name_to_og_name: AHashMap::default(),
+            wanted_player_props,
+            wanted_events: vec![],
+            wanted_other_props: vec![],
+            parse_ents: true,
+            wanted_ticks: vec![],
+            parse_projectiles: false,
+            parse_grenades: false,
+            parse_weapons: false,
+            vector_props_as_lists: false,
+            only_header: false,
+            list_props: false,
+            only_convars: false,
+            huffman_lookup_table: &huf,
+            order_by_steamid: false,
+            wanted_prop_states,
+            fallback_bytes: None,
+        };
+        let mut parser = Parser::new(settings, ParsingMode::ForceSingleThreaded);
+        let file = File::open("test_demo.dem").unwrap();
+        let mmap = unsafe { MmapOptions::new().map(&file).unwrap() };
+        parser.parse_demo(&mmap).unwrap()
+    }
+
+    fn state(prop: &str) -> AHashMap<String, Variant> {
+        let mut states = AHashMap::default();
+        states.insert(prop.to_string(), Variant::Bool(true));
+        states
+    }
+
+    fn col(output: &DemoOutput, id: u32) -> Option<&VarVec> {
+        output.df.get(&id).and_then(|c| c.data.as_ref())
+    }
+
+    fn prop_id(output: &DemoOutput, name: &str) -> u32 {
+        output
+            .prop_controller
+            .prop_infos
+            .iter()
+            .find(|p| p.prop_name == name)
+            .map(|p| p.id)
+            .unwrap_or_else(|| panic!("{name} not in prop_infos"))
+    }
+
+    /// Rows as (tick, steamid, X), sorted so the order players are visited in
+    /// within a tick doesn't matter. With `only_where_true`, keeps only rows
+    /// where that bool column is Some(true), i.e. filters manually.
+    fn rows(output: &DemoOutput, only_where_true: Option<&str>) -> Vec<Row> {
+        let (Some(VarVec::I32(ticks)), Some(VarVec::U64(steamids)), Some(VarVec::F32(xs))) =
+            (col(output, TICK_ID), col(output, STEAMID_ID), col(output, PLAYER_X_ID))
+        else {
+            return vec![];
+        };
+        let keep = only_where_true.map(|name| match col(output, prop_id(output, name)) {
+            Some(VarVec::Bool(v)) => v,
+            _ => panic!("{name} column missing or not bool"),
+        });
+        let mut rows: Vec<Row> = (0..xs.len())
+            .filter(|&i| keep.map_or(true, |k| k[i] == Some(true)))
+            .map(|i| (ticks[i], steamids[i], xs[i].map(f32::to_bits)))
+            .collect();
+        rows.sort();
+        rows
+    }
+
+    /// Parses once without a filter (state prop requested as a column, filtered
+    /// manually) and once with the prop-state filter, and compares the rows.
+    fn assert_filter_matches_manual(wanted_players: Vec<u64>, state_prop: &str) {
+        let unfiltered = parse(wanted_players.clone(), vec!["X".to_string(), state_prop.to_string()], AHashMap::default());
+        let filtered = parse(wanted_players, vec!["X".to_string()], state(state_prop));
+
+        let expected = rows(&unfiltered, Some(state_prop));
+        let actual = rows(&filtered, None);
+
+        assert!(!expected.is_empty(), "unfiltered parse has no matching rows (missing tick/steamid/X columns?)");
+        assert_eq!(actual.len(), expected.len(), "row count differs from manual filtering");
+        assert!(actual == expected, "rows differ from manual filtering");
+    }
+
+    /// Game-wide state with one wanted player (restores the test from #209).
+    #[test]
+    fn prop_state_filter_game_rules_prop() {
+        assert_filter_matches_manual(vec![PLAYER], BOMB_PLANTED);
+    }
+
+    /// Player state with all players: each player is filtered on their own state,
+    /// and other players' states don't affect them.
+    #[test]
+    fn prop_state_filter_player_prop_all_players() {
+        assert_filter_matches_manual(vec![], ALIVE);
+    }
+
+    /// Player state with one wanted player: players that weren't requested must
+    /// not affect the wanted player's rows.
+    #[test]
+    fn prop_state_filter_player_prop_one_wanted_player() {
+        assert_filter_matches_manual(vec![PLAYER], ALIVE);
     }
 }
