@@ -79,7 +79,8 @@ pub struct Frame {
 
 impl<'a> FirstPassParser<'a> {
     pub fn parse_header_only(&mut self, demo_bytes: &'a [u8]) -> Result<AHashMap<String, String>, DemoParserError> {
-        self.handle_short_header(demo_bytes.len(), &demo_bytes[..HEADER_ENDS_AT_BYTE])?;
+        let header = demo_bytes.get(..HEADER_ENDS_AT_BYTE).ok_or(DemoParserError::OutOfBytesError)?;
+        self.handle_short_header(demo_bytes.len(), header)?;
         let frame = self.read_frame(demo_bytes)?;
         let bytes = self.slice_packet_bytes(demo_bytes, frame.size)?;
         if frame.demo_cmd != EDemoCommands::DemFileHeader {
@@ -89,7 +90,8 @@ impl<'a> FirstPassParser<'a> {
         Ok(self.header.clone())
     }
     pub fn parse_demo(&mut self, demo_bytes: &'a [u8], exit_early: bool) -> Result<FirstPassOutput<'_>, DemoParserError> {
-        self.handle_short_header(demo_bytes.len(), &demo_bytes[..HEADER_ENDS_AT_BYTE])?;
+        let header = demo_bytes.get(..HEADER_ENDS_AT_BYTE).ok_or(DemoParserError::OutOfBytesError)?;
+        self.handle_short_header(demo_bytes.len(), header)?;
         let mut reuseable_buffer = vec![0_u8; 100_000];
         // Loop that goes trough the entire file
         loop {
@@ -408,5 +410,43 @@ impl<'a> FirstPassParser<'a> {
         self.qf_mapper = qf_mapper;
         self.prop_controller = p;
         return Ok(());
+    }
+}
+
+#[cfg(test)]
+mod short_file_tests {
+    use super::*;
+    use crate::first_pass::parser_settings::ParserInputs;
+
+    /// A file that ends inside the 16-byte header panicked on the slice, both for the header
+    /// alone and for a full parse.
+    #[test]
+    fn file_shorter_than_the_header_is_rejected() {
+        let settings = ParserInputs {
+            real_name_to_og_name: AHashMap::default(),
+            wanted_players: vec![],
+            wanted_player_props: vec![],
+            wanted_other_props: vec![],
+            wanted_prop_states: AHashMap::default(),
+            wanted_ticks: vec![],
+            wanted_events: vec![],
+            parse_ents: true,
+            parse_projectiles: false,
+            parse_grenades: false,
+            parse_weapons: false,
+            vector_props_as_lists: false,
+            only_header: false,
+            only_convars: false,
+            huffman_lookup_table: &vec![],
+            order_by_steamid: false,
+            list_props: false,
+            fallback_bytes: None,
+        };
+        let bytes = b"PBDEMS2\0\0\0\0\0\0\0\0";
+        for len in 0..HEADER_ENDS_AT_BYTE {
+            let mut parser = FirstPassParser::new(&settings);
+            assert_eq!(parser.parse_header_only(&bytes[..len]).err(), Some(DemoParserError::OutOfBytesError));
+            assert_eq!(parser.parse_demo(&bytes[..len], false).err(), Some(DemoParserError::OutOfBytesError));
+        }
     }
 }
