@@ -1606,4 +1606,11 @@ mod prop_state_tests {
     fn prop_state_filter_player_prop_one_wanted_player() {
         assert_filter_matches_manual(vec![PLAYER], ALIVE);
     }
+
+    /// Derived (custom) prop used only as a filter, not requested as a column:
+    /// the fields it's computed from must still be decoded.
+    #[test]
+    fn prop_state_filter_derived_prop_not_requested() {
+        assert_filter_matches_manual(vec![], "is_alive");
+    }
 }

@@ -128,7 +128,9 @@ pub fn compute_needed(pc: &PropController, settings: &ParserInputs) -> NeededSet
         // VelocitySample::push compares the pawn lifetime start so velocity never spans a respawn.
         add(&mut ids, &[sp.pawn_lifetime_start]);
     }
-    for p in pc.prop_infos.iter() {
+    // Derived props need their underlying fields whether they're requested as
+    // columns or only used as prop-state filters.
+    for p in pc.prop_infos.iter().chain(pc.wanted_prop_state_infos.iter().map(|s| &s.base)) {
         match p.prop_type {
             PropType::Team => add(&mut ids, &[sp.player_team_pointer]),
             PropType::Weapon => add(&mut ids, &weapon),
