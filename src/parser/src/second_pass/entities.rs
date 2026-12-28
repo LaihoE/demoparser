@@ -837,10 +837,11 @@ impl<'a> SecondPassParser<'a> {
                 _ => {
                     entity.props.insert(
                         fi.prop_id,
+                        // The count is not checked against anything: only a hint for the capacity.
                         if fi.vec_bytes {
-                            Variant::Bytes(Vec::with_capacity(n))
+                            Variant::Bytes(Vec::with_capacity(n.min(1024)))
                         } else {
-                            Variant::List(Vec::with_capacity(n))
+                            Variant::List(Vec::with_capacity(n.min(1024)))
                         },
                     );
                 }
@@ -1055,4 +1056,53 @@ fn is_grenade_prop(full_name: &str) -> bool {
         }
     }
     false
+}
+
+#[cfg(test)]
+mod vector_size_tests {
+    use super::*;
+    use crate::second_pass::decoder::Decoder::UnsignedDecoder;
+
+    /// The element count of a collected vector is a plain varint in the file. Room was made for
+    /// all of them up front: 2^32 - 2 list elements are 128 GB, and the process aborted.
+    #[test]
+    fn vector_size_alone_does_not_allocate() {
+        for vec_bytes in [false, true] {
+            let mut entity = Entity {
+                cls_id: 0,
+                entity_id: 7,
+                props: AHashMap::default(),
+                entity_type: EntityType::Normal,
+            };
+            let size = FieldInfo {
+                decoder: UnsignedDecoder,
+                should_parse: true,
+                prop_id: 1,
+                vec_index: None,
+                vec_size: true,
+                vec_bytes,
+            };
+            let element = FieldInfo {
+                vec_index: Some(1500),
+                vec_size: false,
+                ..size
+            };
+            SecondPassParser::insert_field(&mut entity, Variant::U32(u32::MAX - 1), Some(size));
+            let capacity = match &entity.props[&1] {
+                Variant::List(list) => list.capacity(),
+                Variant::Bytes(bytes) => bytes.capacity(),
+                other => panic!("{other:?}"),
+            };
+            assert!(capacity < 10_000, "{capacity}");
+
+            // Elements past the capacity still fit.
+            SecondPassParser::insert_field(&mut entity, Variant::U32(5), Some(element));
+            let len = match &entity.props[&1] {
+                Variant::List(list) => list.len(),
+                Variant::Bytes(bytes) => bytes.len(),
+                other => panic!("{other:?}"),
+            };
+            assert_eq!(len, 1501);
+        }
+    }
 }
