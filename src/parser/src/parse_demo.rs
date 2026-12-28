@@ -179,10 +179,10 @@ impl<'a> Parser<'a> {
         for purchase in &purchases {
             let wanted_sells = sells
                 .iter()
-                .filter(|sell| sell.tick > purchase.tick && sell.steamid == purchase.steamid && sell.inventory_slot == purchase.inventory_slot);
+                .filter(|sell| sell.tick > purchase.tick && sell.same_buyer(purchase) && sell.inventory_slot == purchase.inventory_slot);
             let wanted_buys = purchases
                 .iter()
-                .filter(|buy| buy.tick > purchase.tick && buy.steamid == purchase.steamid && buy.inventory_slot == purchase.inventory_slot);
+                .filter(|buy| buy.tick > purchase.tick && buy.same_buyer(purchase) && buy.inventory_slot == purchase.inventory_slot);
             let min_tick_sells = wanted_sells.min_by_key(|x| x.tick);
             let min_tick_buys = wanted_buys.min_by_key(|x| x.tick);
             if let (Some(sell_tick), Some(buy_tick)) = (min_tick_sells, min_tick_buys) {
@@ -410,6 +410,7 @@ impl<'a> Parser<'a> {
 pub struct SellBackHelper {
     pub tick: i32,
     pub steamid: u64,
+    pub name: Option<Variant>,
     pub inventory_slot: u32,
 }
 impl SellBackHelper {
@@ -420,12 +421,17 @@ impl SellBackHelper {
                     return Some(SellBackHelper {
                         tick: tick,
                         steamid: steamid,
+                        name: SellBackHelper::extract_field("name", &event.fields),
                         inventory_slot: slot,
                     });
                 }
             }
         }
         None
+    }
+    /// Bots all have steamid 0: theirs are told apart by name.
+    fn same_buyer(&self, other: &SellBackHelper) -> bool {
+        self.steamid == other.steamid && (self.steamid != 0 || self.name == other.name)
     }
     fn extract_field(name: &str, fields: &[EventField]) -> Option<Variant> {
         for field in fields {
@@ -496,5 +502,59 @@ mod cut_recording_tests {
         let expected = round_ends(&full).unwrap();
         assert!(expected > 0);
         assert_eq!(round_ends(&cut).unwrap(), expected);
+    }
+}
+
+#[cfg(test)]
+mod sell_back_tests {
+    use super::*;
+
+    fn event(name: &str, tick: i32, steamid: u64, player: &str, slot: u32) -> GameEvent {
+        GameEvent {
+            name: name.to_string(),
+            tick,
+            fields: vec![
+                EventField {
+                    name: "tick".to_string(),
+                    data: Some(Variant::I32(tick)),
+                },
+                EventField {
+                    name: "steamid".to_string(),
+                    data: Some(Variant::U64(steamid)),
+                },
+                EventField {
+                    name: "name".to_string(),
+                    data: Some(Variant::String(player.to_string())),
+                },
+                EventField {
+                    name: "inventory_slot".to_string(),
+                    data: Some(Variant::U32(slot)),
+                },
+            ],
+        }
+    }
+
+    fn was_sold(events: &[GameEvent]) -> Vec<Option<Variant>> {
+        events
+            .iter()
+            .filter(|e| e.name == "item_purchase")
+            .map(|e| e.fields.iter().find(|f| f.name == "was_sold").unwrap().data.clone())
+            .collect()
+    }
+
+    /// Bots all have steamid 0: one bot selling an item doesn't mark another bot's purchase in
+    /// the same slot as sold.
+    #[test]
+    fn bot_purchases_are_matched_by_name() {
+        let mut events = vec![
+            event("item_purchase", 5, 0, "Pines", 2),
+            event("item_purchase", 10, 0, "York", 2),
+            event("item_sold", 20, 0, "Pines", 2),
+            event("item_purchase", 30, 0, "York", 2),
+        ];
+        Parser::add_item_purchase_sell_column(&mut events);
+        let f = Some(Variant::Bool(false));
+        // Matched by steamid alone, York's purchase at tick 10 counted as sold by Pines' sale at 20.
+        assert_eq!(was_sold(&events), [f.clone(), f.clone(), f]);
     }
 }

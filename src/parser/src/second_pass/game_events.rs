@@ -252,7 +252,7 @@ impl<'a> SecondPassParser<'a> {
     pub fn entity_id_from_userid(&self, userid: i32) -> Option<i32> {
         if let Some(userinfo) = self.find_user_by_userid(userid) {
             for player in self.players.values() {
-                if player.steamid == Some(userinfo.steamid) {
+                if userinfo.is_same_player(player) {
                     if let Some(entity_id) = player.player_entity_id {
                         return Some(entity_id);
                     }
@@ -506,7 +506,7 @@ impl<'a> SecondPassParser<'a> {
     pub fn player_from_steamid32(&self, steamid32: i32) -> Option<i32> {
         for (_entid, player) in &self.players {
             if let Some(steamid) = player.steamid {
-                if steamid - STEAMID64INDIVIDUALIDENTIFIER == steamid32 as u64 {
+                if steamid != 0 && steamid - STEAMID64INDIVIDUALIDENTIFIER == steamid32 as u64 {
                     if let Some(entity_id) = player.player_entity_id {
                         return Some(entity_id);
                     }
@@ -641,13 +641,8 @@ impl<'a> SecondPassParser<'a> {
                     _ => None,
                 };
                 if let Some(e) = player_entid {
-                    if e != PLAYER_ENTITY_HANDLE_MISSING && steamid != Some(0) && team_num != Some(SPECTATOR_TEAM_NUM) {
-                        match self.should_remove(steamid) {
-                            Some(eid) => {
-                                self.players.remove(&eid);
-                            }
-                            None => {}
-                        }
+                    if e != PLAYER_ENTITY_HANDLE_MISSING && team_num != Some(SPECTATOR_TEAM_NUM) {
+                        self.remove_previous_entry(steamid, *entity_id);
                         let p = PlayerMetaData {
                             name,
                             team_num,
@@ -655,7 +650,9 @@ impl<'a> SecondPassParser<'a> {
                             steamid,
                             controller_entid: Some(*entity_id),
                         };
-                        if self.players.iter().all(|x| x.1.steamid != steamid){
+                        // player_first_connect is one event per steamid (see remove_duplicate_player_connects):
+                        // none for bots.
+                        if steamid != Some(0) && self.players.iter().all(|x| x.1.steamid != steamid) {
                             self.create_custom_event_player_connect(&p)?;
                         }
                         self.players.insert(e,p.clone());
@@ -1665,5 +1662,142 @@ impl Serialize for GameEvent {
             map.serialize_entry(&field.name, &field.data)?;
         }
         map.end()
+    }
+}
+
+#[cfg(test)]
+mod bot_player_tests {
+    use super::*;
+    use crate::first_pass::parser_settings::{FirstPassParser, ParserInputs};
+    use crate::second_pass::entities::Entity;
+    use std::sync::Arc;
+
+    const HUMAN: u64 = 76561198012952267;
+
+    fn controller(entity_id: i32, steamid: u64, name: &str, pawn_handle: u32) -> Option<Entity> {
+        Some(Entity {
+            cls_id: 0,
+            entity_id,
+            props: [
+                (1, Variant::U32(pawn_handle)),
+                (2, Variant::U64(steamid)),
+                (3, Variant::String(name.to_string())),
+                (4, Variant::U32(2)),
+            ]
+            .into_iter()
+            .collect(),
+            entity_type: EntityType::PlayerController,
+        })
+    }
+
+    fn userinfo(userid: i32, steamid: u64, name: &str, is_bot: bool, is_hltv: bool) -> UserInfo {
+        UserInfo {
+            steamid,
+            name: name.to_string(),
+            userid,
+            is_hltv,
+            is_bot,
+        }
+    }
+
+    fn i32_field(name: &str, v: i32) -> EventField {
+        EventField {
+            name: name.to_string(),
+            data: Some(Variant::I32(v)),
+        }
+    }
+
+    fn field<'f>(fields: &'f [EventField], name: &str) -> &'f Option<Variant> {
+        &fields.iter().find(|f| f.name == name).unwrap().data
+    }
+
+    /// A listen server with one human (slot 0, controller 1) and two bots (slots 2 and 3,
+    /// controllers 3 and 4). Controller entity = slot + 1, as in a real demo.
+    #[test]
+    fn bots_are_players_and_resolve_in_events() {
+        let huffman = vec![];
+        let settings = ParserInputs {
+            real_name_to_og_name: Default::default(),
+            wanted_players: vec![],
+            wanted_player_props: vec![],
+            wanted_other_props: vec![],
+            wanted_prop_states: Default::default(),
+            wanted_ticks: vec![],
+            wanted_events: vec![],
+            parse_ents: true,
+            parse_projectiles: false,
+            parse_grenades: false,
+            parse_weapons: false,
+            vector_props_as_lists: false,
+            only_header: false,
+            only_convars: false,
+            huffman_lookup_table: &huffman,
+            order_by_steamid: false,
+            list_props: false,
+            fallback_bytes: None,
+        };
+        let mut first_pass = FirstPassParser::new(&settings);
+        first_pass.cls_by_id = Some(Arc::new(vec![]));
+        first_pass.prop_controller.special_ids.player_pawn = Some(1);
+        first_pass.prop_controller.special_ids.steamid = Some(2);
+        first_pass.prop_controller.special_ids.player_name = Some(3);
+        first_pass.prop_controller.special_ids.teamnum = Some(4);
+        for info in [
+            userinfo(0, HUMAN, "Kusii", false, false),
+            userinfo(1, 0, "SourceTV", true, true),
+            userinfo(2, 0, "York", true, false),
+            userinfo(3, 0, "Pines", true, false),
+            userinfo(0, 0, "", false, false), // empty slot
+        ] {
+            if info.is_player() {
+                first_pass.stringtable_players.insert(info.userid, info);
+            }
+        }
+        assert_eq!(first_pass.stringtable_players.keys().collect::<Vec<_>>(), [&0, &2, &3]);
+
+        let mut parser = SecondPassParser::new(first_pass.create_first_pass_output().unwrap(), 0, false, None).unwrap();
+        parser.entities.resize(300, None);
+        parser.entities[1] = controller(1, HUMAN, "Kusii", (5 << 14) | 160);
+        parser.entities[3] = controller(3, 0, "York", (7 << 14) | 171);
+        parser.entities[4] = controller(4, 0, "Pines", (9 << 14) | 176);
+        for c in [1, 3, 4] {
+            parser.gather_extra_info(&c, false).unwrap();
+        }
+        // Both bots are kept: one doesn't replace the other because they share steamid 0.
+        assert_eq!(parser.players.keys().collect::<Vec<_>>(), [&160, &171, &176]);
+        assert_eq!(parser.entity_id_from_userid(0), Some(160));
+        assert_eq!(parser.entity_id_from_userid(2), Some(171));
+        assert_eq!(parser.entity_id_from_userid(3), Some(176));
+        assert_eq!(parser.get_userid(&parser.players[&176]), Ok(Variant::I32(3)));
+
+        // player_death: bot York killed by the human, bot Pines assisting.
+        let fields = parser
+            .find_extra(&vec![i32_field("userid", 2), i32_field("attacker", 0), i32_field("assister", 3)])
+            .unwrap();
+        assert_eq!(field(&fields, "user_name"), &Some(Variant::String("York".to_string())));
+        assert_eq!(field(&fields, "user_steamid"), &Some(Variant::String("0".to_string())));
+        assert_eq!(field(&fields, "attacker_name"), &Some(Variant::String("Kusii".to_string())));
+        assert_eq!(field(&fields, "assister_name"), &Some(Variant::String("Pines".to_string())));
+
+        // York respawns with a new pawn: the old one is dropped, Pines stays.
+        parser.entities[3] = controller(3, 0, "York", (8 << 14) | 190);
+        parser.gather_extra_info(&3, false).unwrap();
+        assert_eq!(parser.players.keys().collect::<Vec<_>>(), [&160, &176, &190]);
+        assert_eq!(parser.entity_id_from_userid(2), Some(190));
+
+        // Through PlayerConnect as well, and no player_first_connect for bots.
+        parser.players.clear();
+        parser.wanted_events = vec!["player_first_connect".to_string()];
+        parser
+            .emit_events(vec![
+                GameEventInfo::PlayerConnect(1),
+                GameEventInfo::PlayerConnect(3),
+                GameEventInfo::PlayerConnect(4),
+            ])
+            .unwrap();
+        assert_eq!(parser.players.keys().collect::<Vec<_>>(), [&160, &176, &190]);
+        let connects: Vec<_> = parser.game_events.iter().filter(|e| e.name == "player_first_connect").collect();
+        assert_eq!(connects.len(), 1);
+        assert_eq!(field(&connects[0].fields, "name"), &Some(Variant::String("Kusii".to_string())));
     }
 }
