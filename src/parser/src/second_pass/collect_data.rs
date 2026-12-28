@@ -33,6 +33,8 @@ pub enum PropType {
 }
 
 // DONT KNOW IF THESE ARE CORRECT. SEEMS TO GIVE CORRECT VALUES
+// The weapon count comes from the file and is the loop bound; players hold about 10.
+const MAX_INVENTORY_LEN: u32 = 1024;
 const CELL_BITS: i32 = 9;
 const MAX_COORD: f32 = (1 << 14) as f32;
 // https://github.com/markus-wa/demoinfocs-golang/blob/master/pkg/demoinfocs/constants/constants.go#L11
@@ -869,7 +871,7 @@ impl<'a> SecondPassParser<'a> {
             _ => return Ok(Variant::StringVec(vec![])),
         };
         let inventory_max_len = match self.get_prop_from_ent(&(MY_WEAPONS_OFFSET as u32), entity_id) {
-            Ok(Variant::U32(p)) => p,
+            Ok(Variant::U32(p)) if p <= MAX_INVENTORY_LEN => p,
             _ => return Err(PropCollectionError::InventoryMaxNotFound),
         };
         for i in 1..inventory_max_len + 1 {
@@ -906,7 +908,7 @@ impl<'a> SecondPassParser<'a> {
             _ => return Ok(Variant::U32Vec(vec![])),
         };
         let inventory_max_len = match self.get_prop_from_ent(&(MY_WEAPONS_OFFSET as u32), entity_id) {
-            Ok(Variant::U32(p)) => p,
+            Ok(Variant::U32(p)) if p <= MAX_INVENTORY_LEN => p,
             _ => return Err(PropCollectionError::InventoryMaxNotFound),
         };
 
@@ -943,7 +945,7 @@ impl<'a> SecondPassParser<'a> {
             _ => return Ok(Variant::U64(0)),
         };
         let inventory_max_len = match self.get_prop_from_ent(&(MY_WEAPONS_OFFSET as u32), entity_id) {
-            Ok(Variant::U32(p)) => p,
+            Ok(Variant::U32(p)) if p <= MAX_INVENTORY_LEN => p,
             _ => return Err(PropCollectionError::InventoryMaxNotFound),
         };
 
@@ -1418,5 +1420,65 @@ impl std::error::Error for PropCollectionError {}
 impl fmt::Display for PropCollectionError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(f, "{:?}", self)
+    }
+}
+
+#[cfg(test)]
+mod inventory_tests {
+    use super::*;
+    use crate::first_pass::parser_settings::{FirstPassParser, ParserInputs};
+    use crate::second_pass::entities::{Entity, EntityType};
+    use std::sync::Arc;
+
+    /// The loop over m_hMyWeapons runs to its count, which is a plain varint in the file: with
+    /// 2^32 - 2 the inventory of one player on one tick took over 10 seconds.
+    #[test]
+    fn implausible_weapon_count_is_not_looped_over() {
+        let settings = ParserInputs {
+            real_name_to_og_name: Default::default(),
+            wanted_players: vec![],
+            wanted_player_props: vec![],
+            wanted_other_props: vec![],
+            wanted_prop_states: Default::default(),
+            wanted_ticks: vec![],
+            wanted_events: vec![],
+            parse_ents: true,
+            parse_projectiles: false,
+            parse_grenades: false,
+            parse_weapons: false,
+            vector_props_as_lists: false,
+            only_header: false,
+            only_convars: false,
+            huffman_lookup_table: &vec![],
+            order_by_steamid: false,
+            list_props: false,
+            fallback_bytes: None,
+        };
+        let mut first_pass = FirstPassParser::new(&settings);
+        first_pass.cls_by_id = Some(Arc::new(vec![]));
+        first_pass.prop_controller.special_ids.life_state = Some(1);
+        let mut parser = SecondPassParser::new(first_pass.create_first_pass_output().unwrap(), 0, false, None).unwrap();
+        let mut set_count = |count: u32| {
+            parser.entities[7] = Some(Entity {
+                cls_id: 0,
+                entity_id: 7,
+                props: [(1, Variant::U32(0)), (MY_WEAPONS_OFFSET, Variant::U32(count))].into_iter().collect(),
+                entity_type: EntityType::Normal,
+            });
+            (
+                parser.find_my_inventory(&7),
+                parser.find_my_inventory_as_ids(&7),
+                parser.find_my_inventory_as_bitmask(&7),
+            )
+        };
+        let (names, ids, bitmask) = set_count(u32::MAX - 1);
+        assert_eq!(names, Err(PropCollectionError::InventoryMaxNotFound));
+        assert_eq!(ids, Err(PropCollectionError::InventoryMaxNotFound));
+        assert_eq!(bitmask, Err(PropCollectionError::InventoryMaxNotFound));
+
+        let (names, ids, bitmask) = set_count(64);
+        assert_eq!(names, Ok(Variant::StringVec(vec![])));
+        assert_eq!(ids, Ok(Variant::U32Vec(vec![])));
+        assert_eq!(bitmask, Ok(Variant::U64(0)));
     }
 }
