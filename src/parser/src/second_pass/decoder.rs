@@ -281,7 +281,7 @@ impl<'a> Bitreader<'a> {
 const QFF_ROUNDDOWN: u32 = 1 << 0;
 const QFF_ROUNDUP: u32 = 1 << 1;
 const QFF_ENCODE_ZERO: u32 = 1 << 2;
-const QFF_ENCODE_INTEGERS: u32 = 1 << 3;
+pub const QFF_ENCODE_INTEGERS: u32 = 1 << 3;
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct QuantalizedFloat {
