@@ -243,6 +243,7 @@ impl<'a> SecondPassParser<'a> {
         while bitreader.bits_remaining().unwrap_or(0) > 8 {
             let msg_type = bitreader.read_u_bit_var()?;
             let size = bitreader.read_varint()?;
+            bitreader.check_bytes_left(size as usize)?;
             if buf.len() < size as usize {
                 buf.resize(size as usize, 0)
             }
@@ -489,5 +490,49 @@ mod tests {
             let (held, pressed, released) = button_state_masks(state1, state2, state3);
             assert_eq!((held != 0, pressed != 0, released != 0), expected, "button state {code}");
         }
+    }
+}
+
+#[cfg(test)]
+mod message_size_tests {
+    use crate::first_pass::parser_settings::{FirstPassParser, ParserInputs};
+    use crate::first_pass::read_bits::{Bitreader, DemoParserError};
+    use crate::second_pass::parser_settings::SecondPassParser;
+    use std::sync::Arc;
+
+    /// A net_Tick (4) that says it is 512 MB long, and then the end of the packet. The size was
+    /// allocated (and zeroed) before it was checked: up to 4 GB for one 6-byte message.
+    #[test]
+    fn message_larger_than_the_packet_is_rejected_before_allocating() {
+        let settings = ParserInputs {
+            real_name_to_og_name: Default::default(),
+            wanted_players: vec![],
+            wanted_player_props: vec![],
+            wanted_other_props: vec![],
+            wanted_prop_states: Default::default(),
+            wanted_ticks: vec![],
+            wanted_events: vec![],
+            parse_ents: true,
+            parse_projectiles: false,
+            parse_grenades: false,
+            parse_weapons: false,
+            vector_props_as_lists: false,
+            only_header: false,
+            only_convars: false,
+            huffman_lookup_table: &vec![],
+            order_by_steamid: false,
+            list_props: false,
+            fallback_bytes: None,
+        };
+        let mut first_pass = FirstPassParser::new(&settings);
+        first_pass.cls_by_id = Some(Arc::new(vec![]));
+        let mut parser = SecondPassParser::new(first_pass.create_first_pass_output().unwrap(), 0, false, None).unwrap();
+
+        // The type in 6 bits, then the size as a varint.
+        let packet = (4u64 | 0x02_80_80_80_80 << 6).to_le_bytes();
+        let mut buf = vec![];
+        let result = parser.parse_packet_from_bitreader(&mut Bitreader::new(&packet), &mut buf, true, false);
+        assert!(matches!(result, Err(DemoParserError::FailedByteRead(_))), "{result:?}");
+        assert_eq!(buf.capacity(), 0);
     }
 }
