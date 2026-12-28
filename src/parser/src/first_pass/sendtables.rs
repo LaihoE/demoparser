@@ -19,6 +19,7 @@ use crate::second_pass::decoder::Decoder;
 use crate::second_pass::decoder::Decoder::*;
 use crate::second_pass::decoder::QfMapper;
 use crate::second_pass::decoder::QuantalizedFloat;
+use crate::second_pass::decoder::QFF_ENCODE_INTEGERS;
 use crate::second_pass::path_ops::FieldPath;
 use ahash::AHashMap;
 use csgoproto::CsvcMsgFlattenedSerializer;
@@ -229,6 +230,14 @@ impl<'a> FirstPassParser<'a> {
         let ft = find_field_type(name, field_type_map)?;
         let mut field = field_from_msg(&msg, &big, ft.clone())?;
 
+        // QuantalizedFloat::new scales integer-encoded floats by the next power of two above their
+        // range and needs one bit more than that: past 2^30 it no longer fits in a u32.
+        if (1..32).contains(&field.bitcount)
+            && field.encode_flags as u32 & QFF_ENCODE_INTEGERS != 0
+            && field.high_value - field.low_value > (1u32 << 30) as f32
+        {
+            return Err(DemoParserError::MalformedMessage);
+        }
         field.category = find_category(&mut field);
         field.decoder = field.find_decoder(qf_mapper);
 
@@ -860,6 +869,8 @@ pub struct FieldType {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::first_pass::parser_settings::ParserInputs;
+    use csgoproto::CDemoSendTables;
 
     fn decoder_for(var_type: &str, encoder: &str) -> Decoder {
         let mut field_type_map = AHashMap::default();
@@ -892,5 +903,59 @@ mod tests {
     fn resource_id_is_decoded_as_64_bit() {
         assert_eq!(decoder_for("ResourceId_t", ""), Unsigned64Decoder);
         assert_eq!(decoder_for("ResourceId_t", "fixed64"), Fixed64Decoder);
+    }
+
+    /// One 8-bit float field with the integer flag and the range 0..high_value.
+    fn parse_integer_float(high_value: f32) -> Result<QfMapper, DemoParserError> {
+        let msg = CsvcMsgFlattenedSerializer {
+            symbols: vec!["float32".to_string(), "m_flValue".to_string()],
+            fields: vec![ProtoFlattenedSerializerFieldT {
+                var_type_sym: Some(0),
+                var_name_sym: Some(1),
+                bit_count: Some(8),
+                low_value: Some(0.0),
+                high_value: Some(high_value),
+                encode_flags: Some(QFF_ENCODE_INTEGERS as i32),
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        let settings = ParserInputs {
+            real_name_to_og_name: AHashMap::default(),
+            wanted_players: vec![],
+            wanted_player_props: vec![],
+            wanted_other_props: vec![],
+            wanted_prop_states: AHashMap::default(),
+            wanted_ticks: vec![],
+            wanted_events: vec![],
+            parse_ents: true,
+            parse_projectiles: false,
+            parse_grenades: false,
+            parse_weapons: false,
+            vector_props_as_lists: false,
+            only_header: false,
+            only_convars: false,
+            huffman_lookup_table: &vec![],
+            order_by_steamid: false,
+            list_props: false,
+            fallback_bytes: None,
+        };
+        let mut parser = FirstPassParser::new(&settings);
+        parser.sendtable_message = Some(CDemoSendTables {
+            data: Some(msg.encode_length_delimited_to_vec().into()),
+        });
+        parser.parse_sendtable().map(|(_, qf_mapper, _)| qf_mapper)
+    }
+
+    /// The integer flag rounds the range up to a power of two and looks for a bit count above
+    /// it. For a range over 2^30 there is none in 32 bits, and the search never ended.
+    #[test]
+    fn integer_float_range_over_30_bits_is_rejected() {
+        for high_value in [2.0e9, 9.3e18, f32::INFINITY] {
+            assert_eq!(parse_integer_float(high_value).err(), Some(DemoParserError::MalformedMessage), "{high_value}");
+        }
+        for high_value in [1.0, 255.0, 1073741824.0] {
+            assert_eq!(parse_integer_float(high_value).unwrap().map.len(), 1, "{high_value}");
+        }
     }
 }
