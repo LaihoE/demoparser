@@ -282,7 +282,10 @@ where
     let mut declared_count = None;
     for payload in payloads {
         let mut bytes = payload.as_ref();
-        if !bytes.is_empty() {
+        if bytes.is_empty() {
+            // A reset of the whole list (wire type 7). `sanitize_message` writes it with no content.
+            messages.clear();
+        } else {
             let mut after_marker = bytes;
             let marker = read_varint(&mut after_marker)?;
             if marker & 0x07 == 7 {
@@ -427,6 +430,53 @@ mod tests {
         assert_eq!(decoded.len(), 2);
         assert_eq!(decoded[0].button, Some(1));
         assert_eq!(decoded[1].button, Some(2048));
+    }
+
+    #[test]
+    fn a_reset_empties_a_repeated_field() {
+        let mut baseline = CsgoUserCmdPb::default();
+        baseline.input_history = vec![Default::default(); 2];
+        baseline.base = Some(csgoproto::CBaseUserCmdPb {
+            subtick_moves: vec![csgoproto::CSubtickMoveStep {
+                button: Some(2),
+                pressed: Some(true),
+                when: Some(0.25),
+                ..Default::default()
+            }],
+            ..Default::default()
+        });
+
+        // Field 18 of the base command, subtick_moves, with wire type 7. The input history is not mentioned.
+        let command = apply_delta(&baseline, &[0x0a, 0x02, 0x97, 0x01]).unwrap();
+        assert!(command.base.unwrap().subtick_moves.is_empty());
+        assert_eq!(command.input_history.len(), 2);
+
+        // Field 2 of the command, input_history, with wire type 7. The moves are not mentioned.
+        let command = apply_delta(&baseline, &[0x17]).unwrap();
+        assert!(command.input_history.is_empty());
+        assert_eq!(command.base.unwrap().subtick_moves.len(), 1);
+    }
+
+    #[test]
+    fn a_list_after_a_reset_takes_nothing_from_before_it() {
+        let mut baseline = CsgoUserCmdPb::default();
+        baseline.base = Some(csgoproto::CBaseUserCmdPb {
+            subtick_moves: vec![csgoproto::CSubtickMoveStep {
+                button: Some(2),
+                pressed: Some(true),
+                when: Some(0.25),
+                ..Default::default()
+            }],
+            ..Default::default()
+        });
+        let after_reset = apply_delta(&baseline, &[0x0a, 0x02, 0x97, 0x01]).unwrap();
+
+        // One element, holding only button = 4.
+        let command = apply_delta(&after_reset, &[0x0a, 0x08, 0x92, 0x01, 0x05, 0x0f, 0x02, 0x02, 0x08, 0x04]).unwrap();
+        let moves = command.base.unwrap().subtick_moves;
+        assert_eq!(moves.len(), 1);
+        assert_eq!(moves[0].button, Some(4));
+        assert_eq!((moves[0].pressed, moves[0].when), (None, None));
     }
 
     #[test]
