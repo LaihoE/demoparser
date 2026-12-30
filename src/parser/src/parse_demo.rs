@@ -497,4 +497,39 @@ mod cut_recording_tests {
         assert!(expected > 0);
         assert_eq!(round_ends(&cut).unwrap(), expected);
     }
+
+    #[test]
+    fn class_id_past_the_class_count_is_an_error() {
+        use csgoproto::{c_demo_class_info::ClassT, CDemoClassInfo, CDemoSendTables, CsvcMsgFlattenedSerializer, ProtoFlattenedSerializerT};
+        use prost::Message;
+
+        let serializers = CsvcMsgFlattenedSerializer {
+            serializers: vec![ProtoFlattenedSerializerT {
+                serializer_name_sym: Some(0),
+                ..Default::default()
+            }],
+            symbols: vec!["CWorld".to_string()],
+            fields: vec![],
+            ..Default::default()
+        };
+        let send_tables = CDemoSendTables {
+            data: Some(serializers.encode_length_delimited_to_vec().into()),
+        };
+        for class_id in [2, -1] {
+            let class_info = CDemoClassInfo {
+                classes: vec![ClassT {
+                    class_id: Some(class_id),
+                    network_name: Some("CWorld".to_string()),
+                    table_name: None,
+                }],
+            };
+            let mut demo = b"PBDEMS2\0\0\0\0\0\0\0\0\0".to_vec();
+            for (cmd, payload) in [(4, send_tables.encode_to_vec()), (5, class_info.encode_to_vec())] {
+                demo.extend([cmd, 0, payload.len() as u8]);
+                demo.extend(payload);
+            }
+            demo.push(0);
+            assert_eq!(round_ends(&demo), Err(DemoParserError::ClsIdOutOfBounds));
+        }
+    }
 }
