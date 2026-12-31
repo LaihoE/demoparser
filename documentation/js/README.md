@@ -180,11 +180,11 @@ Output should be something like this:
   fullpackets_version: '2',
   game_directory: '/opt/srcds/cs2/csgo_v2000111/csgo',
   map_name: 'de_overpass',
-  network_protocol: '13928',
+  patch_version: '13928',
   server_name: 'Valve Counter-Strike 2 eu_north Server'
 }
 ```
-Mainly people care about the map_name field.
+The header can also include `build_num`, `game` and `server_start_tick` when present in the recording.
 
 <br/><br/>
 ```Python

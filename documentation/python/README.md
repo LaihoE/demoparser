@@ -116,10 +116,12 @@ def parse_header(): -> Dict[str, str]
 ```
 Header should have the following fields:
 
-"addons", "server_name", "demo_file_stamp", "network_protocol",
+"addons", "server_name", "demo_file_stamp", "patch_version",
 "map_name", "fullpackets_version", "allow_clientside_entities",
 "allow_clientside_particles", "demo_version_name", "demo_version_guid",
 "client_name", "game_directory"
+
+The header can also include `build_num`, `game` and `server_start_tick` when present in the recording.
 <br/><br/>
 ```Python
 def parse_player_info(): -> DataFrame

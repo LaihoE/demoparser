@@ -325,11 +325,17 @@ impl<'a> FirstPassParser<'a> {
             .insert("allow_clientside_entities".to_string(), header.allow_clientside_entities().to_string());
         self.header
             .insert("allow_clientside_particles".to_string(), header.allow_clientside_particles().to_string());
-        self.header
-            .insert("allow_clientside_particles".to_string(), header.allow_clientside_particles().to_string());
         self.header.insert("addons".to_string(), header.addons().to_string());
         self.header.insert("demo_version_name".to_string(), header.demo_version_name().to_string());
-        self.header.insert("addons".to_string(), header.addons().to_string());
+        if let Some(build_num) = header.build_num {
+            self.header.insert("build_num".to_string(), build_num.to_string());
+        }
+        if let Some(game) = header.game {
+            self.header.insert("game".to_string(), game);
+        }
+        if let Some(tick) = header.server_start_tick {
+            self.header.insert("server_start_tick".to_string(), tick.to_string());
+        }
         Ok(())
     }
     fn handle_short_header(&mut self, _file_len: usize, bytes: &[u8]) -> Result<(), DemoParserError> {
