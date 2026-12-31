@@ -121,10 +121,12 @@ impl DemoParser {
     /// Parses header message (different from the first 16 bytes of the file)
     /// Should have the following fields:
     ///
-    /// "addons", "server_name", "demo_file_stamp", "network_protocol",
+    /// "addons", "server_name", "demo_file_stamp", "patch_version",
     /// "map_name", "fullpackets_version", "allow_clientside_entities",
     /// "allow_clientside_particles", "demo_version_name", "demo_version_guid",
     /// "client_name", "game_directory"
+    ///
+    /// The header can also include `build_num`, `game` and `server_start_tick` when present in the recording.
     pub fn parse_header(&self, py: Python<'_>) -> PyResult<HashMap<String, String, RandomState>> {
         let settings = ParserInputs {
             real_name_to_og_name: AHashMap::default(),

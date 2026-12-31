@@ -26,6 +26,8 @@ class SignatureTest(TestCase):
         parser = DemoParser(demo_path)
         header = parser.parse_header()
         self.assertIsInstance(header, dict)
+        self.assertEqual(header["build_num"], "9842")
+        self.assertEqual(header["patch_version"], "13984")
         for key, value in header.items():
             self.assertIsInstance(key, str)
             self.assertIsInstance(value, str)
